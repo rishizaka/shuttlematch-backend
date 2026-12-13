@@ -134,13 +134,20 @@ public class MatchingDomainService {
             throw new IllegalArgumentException("追加セット数は1以上である必要があります: " + additionalSetCount);
         }
 
-        List<ParticipantId> pool = validatedPool(participants, courtCount);
+        // 早退などで在席が減ったときは、replanFuture と同じく在席で埋められるコート数まで縮小する。
+        // 以前はセッション本来のコート数ぶんの人数(コート数×4)を要求していて、
+        // 再編成ではコートを減らして続けられるのに「セットを追加」だけが 400 になっていた。
+        // 1コートも組めない(4人未満)ときは validatedPool が例外を投げる。
+        Objects.requireNonNull(participants, "participants は必須です");
+        int availableCourts = new LinkedHashSet<>(participants).size() / PLAYERS_PER_MATCH;
+        int effectiveCourtCount = Math.max(1, Math.min(courtCount, availableCourts));
+        List<ParticipantId> pool = validatedPool(participants, effectiveCourtCount);
 
         int startSetNumber = existing.setCount() + 1;
         int startMatchNumber = maxMatchNumber(existing.matches()) + 1;
 
         List<Match> added = bestOfRestarts(
-                pool, existing.matches(), isLargeSearch(courtCount) ? 2 : SCHEDULE_RESTARTS, () -> {
+                pool, existing.matches(), isLargeSearch(effectiveCourtCount) ? 2 : SCHEDULE_RESTARTS, () -> {
             // 既存の出場実績・連続出場・共起履歴を引き継ぐ(公平性と偏り回避が
             // 境界をまたいで効くように)。新規参加者は最大回数にシードして通常輪番に乗せる
             // (優先出場も、遅刻分の埋め合わせ出場もさせない)。
@@ -151,7 +158,7 @@ public class MatchingDomainService {
                     seededPlayCounts(pool, existing.matches()),
                     seededLastPlayedSet(pool, existing.matches(), existing.setCount()),
                     seededConsecutivePlays(pool, existing.matches(), existing.setCount()),
-                    coCount, courtCount, additionalSetCount,
+                    coCount, effectiveCourtCount, additionalSetCount,
                     startSetNumber, startMatchNumber, fixedPairs,
                     restGroupsOf(pool, existing.matches()));
         });
