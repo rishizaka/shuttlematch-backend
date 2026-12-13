@@ -499,6 +499,36 @@ class MatchingDomainServiceTest {
         assertThrows(IllegalArgumentException.class, () -> service.addSets(base, pool, 1, 0));
     }
 
+    @Test
+    @DisplayName("addSets: 早退で在席がコート数×4を下回っても、組めるコート数に縮小して追加する")
+    void addSetsShrinksCourtsWhenActiveParticipantsDecrease() {
+        MatchingDomainService service = serviceWithSeed(14L);
+        List<ParticipantId> all = participants(10);
+        MatchSchedule base = service.generate(roomId, all, 2, 3);
+        // 3人早退して在席7人(2コートには8人要る)。再編成と同じく1コートで続けられるはず
+        List<ParticipantId> active = all.subList(0, 7);
+
+        MatchSchedule updated = service.addSets(base, active, 2, 2);
+
+        List<Match> added = updated.matches().subList(base.size(), updated.size());
+        assertEquals(2, added.size(), "1コート×2セットぶん追加される");
+        assertEquals(java.util.Set.of(4, 5), added.stream().map(Match::setNumber).collect(java.util.stream.Collectors.toSet()));
+        for (Match m : added) {
+            assertTrue(active.containsAll(java.util.List.of(
+                    m.pairA().player1(), m.pairA().player2(), m.pairB().player1(), m.pairB().player2())),
+                    "早退者は追加セットに出ない");
+        }
+    }
+
+    @Test
+    @DisplayName("addSets: 在席が4人未満なら1コートも組めないので例外を投げる")
+    void addSetsThrowsWhenFewerThanFourActive() {
+        MatchingDomainService service = serviceWithSeed(15L);
+        List<ParticipantId> all = participants(8);
+        MatchSchedule base = service.generate(roomId, all, 2, 2);
+        assertThrows(IllegalArgumentException.class, () -> service.addSets(base, all.subList(0, 3), 2, 1));
+    }
+
     // --- replanFuture(途中参加・早退) ---
 
     /** 指定セット番号までを開始済みにしたスケジュールを返す。 */
