@@ -153,19 +153,20 @@ public class MatchingDomainService {
             // (優先出場も、遅刻分の埋め合わせ出場もさせない)。
             Map<ParticipantId, Map<ParticipantId, Integer>> coCount = new HashMap<>();
             seedPairHistory(existing.matches(), coCount);
+            History history = History.of(existing.matches(), existing.attendance());
             return buildSets(
                     pool,
-                    seededPlayCounts(pool, existing.matches()),
-                    seededLastPlayedSet(pool, existing.matches(), existing.setCount()),
+                    seededPlayCounts(pool, history),
+                    seededLastPlayedSet(pool, history),
                     seededConsecutivePlays(pool, existing.matches(), existing.setCount()),
                     coCount, effectiveCourtCount, additionalSetCount,
                     startSetNumber, startMatchNumber, fixedPairs,
-                    restGroupsOf(pool, existing.matches()));
+                    restGroupsOf(pool, history));
         });
 
         List<Match> all = new ArrayList<>(existing.matches());
         all.addAll(added);
-        return new MatchSchedule(existing.roomId(), all);
+        return new MatchSchedule(existing.roomId(), all, existing.attendance());
     }
 
     /** 固定ペア無しで未開始セットを再編成する。 */
@@ -211,9 +212,13 @@ public class MatchingDomainService {
         // 在席人数で埋められるコート数まで自動で縮小する。
         int effectiveCourtCount = Math.min(courtCount, pool.size() / PLAYERS_PER_MATCH);
 
+        // 在席の記録は開始済みセットの分だけを引き継ぐ(未開始セットは作り直すので記録も無い)。
+        Map<Integer, Set<ParticipantId>> committedAttendance = new HashMap<>(existing.attendance());
+        committedAttendance.keySet().removeIf(set -> set > maxStartedSet);
+
         if (futureSetCount <= 0 || effectiveCourtCount < 1) {
             // 未開始セットが無い、または人数不足で組めない場合は確定分のみ残す。
-            return new MatchSchedule(existing.roomId(), committed);
+            return new MatchSchedule(existing.roomId(), committed, committedAttendance);
         }
 
         List<Match> future = bestOfRestarts(
@@ -221,19 +226,20 @@ public class MatchingDomainService {
             // 開始済み試合の出場実績・共起履歴を引き継ぐ(再編成後も相手が偏らないように)。
             Map<ParticipantId, Map<ParticipantId, Integer>> coCount = new HashMap<>();
             seedPairHistory(committed, coCount);
+            History history = History.of(committed, committedAttendance);
             return buildSets(
                     pool,
-                    seededPlayCounts(pool, committed),
-                    seededLastPlayedSet(pool, committed, maxStartedSet),
+                    seededPlayCounts(pool, history),
+                    seededLastPlayedSet(pool, history),
                     seededConsecutivePlays(pool, committed, maxStartedSet),
                     coCount, effectiveCourtCount, futureSetCount,
                     maxStartedSet + 1, maxMatchNumber(committed) + 1, fixedPairs,
-                    restGroupsOf(pool, committed));
+                    restGroupsOf(pool, history));
         });
 
         List<Match> all = new ArrayList<>(committed);
         all.addAll(future);
-        return new MatchSchedule(existing.roomId(), all);
+        return new MatchSchedule(existing.roomId(), all, committedAttendance);
     }
 
     /** スケジュール全体の生成をやり直す回数(最良の1つを採用する)。 */
@@ -290,30 +296,81 @@ public class MatchingDomainService {
     }
 
     /**
-     * 参照試合から出場回数を集計する。プールに居るが未出場の参加者(途中参加など)は
-     * 「既に出ている人の最大回数」にシードして、通常の輪番へそのまま乗せる。
+     * 参照試合(開始済み、またはセット追加なら既存の全セット)の出場と在席の履歴。
      * <p>
-     * 最小回数にシードすると、途中参加者は出場回数が他に追いつくまで毎セット選抜先頭に
-     * 立ち続け、残りセットが少ないと「一度も休めないまま終了」になる(2コート・終盤参加で
-     * 実際に発生した)。遅刻分の埋め合わせ出場はさせず、参加時点で「帳尻が合っている人」
-     * として扱う。埋め合わせない結果、残りセットでの出場はベテランよりやや少なめになる。
+     * セットごとの「在席していたか」は、在席の記録({@link MatchSchedule#attendance()})が
+     * あるセットはそれに従い、無いセット(記録の仕組みより前に開始したもの・未開始の予定)は
+     * 「どこかのセットに出場した人は在席していた」とみなす。記録が1つも無ければ、
+     * 従来どおり「一度も出ていない人=途中参加」として扱うのと同じ結果になる。
      */
-    private Map<ParticipantId, Integer> seededPlayCounts(
-            List<ParticipantId> pool, List<Match> sourceMatches) {
-        Map<ParticipantId, Integer> appeared = new HashMap<>();
-        for (Match m : sourceMatches) {
-            for (ParticipantId p : participantsOf(m)) {
-                appeared.merge(p, 1, Integer::sum);
+    private record History(
+            List<Integer> sets,
+            Map<Integer, Set<ParticipantId>> playing,
+            Map<Integer, Set<ParticipantId>> attendance,
+            Set<ParticipantId> appeared) {
+
+        static History of(List<Match> sourceMatches, Map<Integer, Set<ParticipantId>> attendance) {
+            Map<Integer, Set<ParticipantId>> playing = new HashMap<>();
+            Set<ParticipantId> appeared = new HashSet<>();
+            for (Match m : sourceMatches) {
+                List<ParticipantId> players = participantsOf(m);
+                playing.computeIfAbsent(m.setNumber(), k -> new HashSet<>()).addAll(players);
+                appeared.addAll(players);
             }
+            List<Integer> sets = new ArrayList<>(playing.keySet());
+            Collections.sort(sets);
+            return new History(sets, playing, attendance, appeared);
         }
-        int lateComerSeed = pool.stream()
-                .filter(appeared::containsKey)
-                .mapToInt(appeared::get)
-                .max()
-                .orElse(0);
+
+        boolean played(ParticipantId p, int set) {
+            return playing.getOrDefault(set, Set.of()).contains(p);
+        }
+
+        boolean present(ParticipantId p, int set) {
+            if (played(p, set)) return true;
+            Set<ParticipantId> recorded = attendance.get(set);
+            return recorded != null ? recorded.contains(p) : appeared.contains(p);
+        }
+
+        int plays(ParticipantId p, List<Integer> inSets) {
+            int n = 0;
+            for (int set : inSets) if (played(p, set)) n++;
+            return n;
+        }
+
+        List<Integer> absentSets(ParticipantId p) {
+            List<Integer> absent = new ArrayList<>();
+            for (int set : sets) if (!present(p, set)) absent.add(set);
+            return absent;
+        }
+    }
+
+    /**
+     * 参照試合から出場回数を集計する。在席していなかったセット(途中参加・早退からの復帰)の分は、
+     * そのセットに在席していた人の最大出場数で補って「帳尻が合っている人」として通常の輪番に乗せる。
+     * <p>
+     * 補わないと、途中参加者は出場回数が他に追いつくまで毎セット選抜先頭に立ち続け、
+     * 残りセットが少ないと「一度も休めないまま終了」になる(2コート・終盤参加で実際に発生した)。
+     * 遅刻分の埋め合わせ出場はさせない。埋め合わせない結果、残りセットでの出場はベテランよりやや少なめになる。
+     * <p>
+     * 在席していて開始済みセットを全部休んだ人は、補わずに実際の回数(0)で数える。以前は在席の記録が無く、
+     * この人も途中参加と区別できずに最大回数で数えていたため、出場が1回少ないまま固定されていた。
+     */
+    private Map<ParticipantId, Integer> seededPlayCounts(List<ParticipantId> pool, History history) {
         Map<ParticipantId, Integer> playCount = new HashMap<>();
         for (ParticipantId p : pool) {
-            playCount.put(p, appeared.getOrDefault(p, lateComerSeed));
+            List<Integer> absent = history.absentSets(p);
+            int credit = 0;
+            if (!absent.isEmpty()) {
+                // 不在だったセットすべてに在席していた人の、その間の最大出場数で補う。
+                // そういう人が居なければ、プール全体のその間の最大出場数で補う。
+                List<ParticipantId> witnesses = pool.stream()
+                        .filter(q -> absent.stream().allMatch(set -> history.present(q, set)))
+                        .toList();
+                List<ParticipantId> basis = witnesses.isEmpty() ? pool : witnesses;
+                credit = basis.stream().mapToInt(q -> history.plays(q, absent)).max().orElse(0);
+            }
+            playCount.put(p, history.plays(p, history.sets()) + credit);
         }
         return playCount;
     }
@@ -321,20 +378,17 @@ public class MatchingDomainService {
     /**
      * 参照試合から各参加者が「最後に出場したセット番号」を集計する。
      * 連続休み回避のソートキーに使う(値が小さいほど長く休んでいる=優先出場)。
-     * プールに居るが未出場の参加者(途中参加など)は、既に居た人より休憩が長い扱いに
-     * ならないよう {@code fallbackSetNumber}(直前セット)にシードして横入りさせる。
+     * 在席していなかったセットは休みとして数えない(=出場扱い)。途中参加者が既に居た人より
+     * 休憩が長い扱いにならず横入りするのと、在席して休み続けた人が優先出場になるのを両立させる。
      */
-    private Map<ParticipantId, Integer> seededLastPlayedSet(
-            List<ParticipantId> pool, List<Match> sourceMatches, int fallbackSetNumber) {
-        Map<ParticipantId, Integer> lastPlayed = new HashMap<>();
-        for (Match m : sourceMatches) {
-            for (ParticipantId p : participantsOf(m)) {
-                lastPlayed.merge(p, m.setNumber(), Math::max);
-            }
-        }
+    private Map<ParticipantId, Integer> seededLastPlayedSet(List<ParticipantId> pool, History history) {
         Map<ParticipantId, Integer> result = new HashMap<>();
         for (ParticipantId p : pool) {
-            result.put(p, lastPlayed.getOrDefault(p, fallbackSetNumber));
+            int last = 0;
+            for (int set : history.sets()) {
+                if (history.played(p, set) || !history.present(p, set)) last = set;
+            }
+            result.put(p, last);
         }
         return result;
     }
@@ -374,22 +428,16 @@ public class MatchingDomainService {
     /**
      * 参照試合から各セットの「休み(現プールに居るが出場していない人)の組」をセット順に返す。
      * セット追加・再編成のときに休みグループ多様化の履歴を引き継ぐのに使う。
+     * 在席の記録があるセットは、そのとき在席していなかった人(途中参加者など)を休みに含めない。
      */
-    private List<Set<ParticipantId>> restGroupsOf(
-            List<ParticipantId> pool, List<Match> sourceMatches) {
-        Map<Integer, Set<ParticipantId>> playingBySet = new HashMap<>();
-        for (Match m : sourceMatches) {
-            playingBySet
-                    .computeIfAbsent(m.setNumber(), k -> new HashSet<>())
-                    .addAll(participantsOf(m));
-        }
-        Set<ParticipantId> poolSet = new HashSet<>(pool);
-        List<Integer> sets = new ArrayList<>(playingBySet.keySet());
-        Collections.sort(sets);
+    private List<Set<ParticipantId>> restGroupsOf(List<ParticipantId> pool, History history) {
         List<Set<ParticipantId>> result = new ArrayList<>();
-        for (int s : sets) {
-            Set<ParticipantId> rest = new HashSet<>(poolSet);
-            rest.removeAll(playingBySet.get(s));
+        for (int set : history.sets()) {
+            boolean recorded = history.attendance().containsKey(set);
+            Set<ParticipantId> rest = new HashSet<>();
+            for (ParticipantId p : pool) {
+                if (!history.played(p, set) && (!recorded || history.present(p, set))) rest.add(p);
+            }
             result.add(rest);
         }
         return result;
@@ -1188,7 +1236,7 @@ public class MatchingDomainService {
     }
 
     /** 1試合に出場する4名の ParticipantId。 */
-    private List<ParticipantId> participantsOf(Match match) {
+    private static List<ParticipantId> participantsOf(Match match) {
         return List.of(
                 match.pairA().player1(), match.pairA().player2(),
                 match.pairB().player1(), match.pairB().player2());

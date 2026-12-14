@@ -14,7 +14,8 @@ description: 試合表の生成・再編成・セット追加(MatchingDomainServ
 - `src/main/java/com/shuttlematch/domain/service/MatchingDomainService.java`(全体)
 - `src/main/java/com/shuttlematch/domain/model/match/`(`Match` / `Pair` / `MatchSchedule` / `MatchNumber`)
 - 呼び出し側で引数の作り方を変えたとき: `application/usecase/room/QuickCreateRoomUseCase.java`(生成)、
-  `ReplanFutureSetsUseCase.java`(再編成。在席は `room.activeParticipantIds()`)、`AddSetsUseCase.java`(セット追加)
+  `ReplanFutureSetsUseCase.java`(再編成。在席は `room.activeParticipantIds()`)、`AddSetsUseCase.java`(セット追加)、
+  `StartSetUseCase.java` / `RevertSetUseCase.java`(セット開始時の在席の記録 `MatchSchedule.attendance()` を残す・消す)
 - 検証そのもの: `src/test/java/com/shuttlematch/domain/service/MatchingFairnessVerificationTest.java`
 
 ## 回し方
@@ -46,6 +47,7 @@ JDK 21(`build.gradle.kts` の toolchain)。DB も Docker も要らない。通�
 - **混ぜモードの上限2 は 人数 ≦ 3×出場人数 のときだけ**。それより多いと平均の休み間隔が2セットを超え、出場回数の公平性と両立できない。
 - **確かめていないもの**: 17人以上・4コート以上、20セットのような長い試合表、固定ペア3組以上、2人以上の同時早退・途中参加、再編成を何度も重ねる流れ、セットを途中まで開始してからのセット追加、共起(同じ顔ぶれ)の偏りの良し悪し(これは `e2e/fairness` 相当の統計で見る)、DB・API・画面。
 - 途中参加者の出場回数は「開始済みセットのときに在席していた人の最大回数」で揃えたものとして数える(遅刻分は埋め合わせない、という本体の仕様どおり)。
+- 再編成・セット追加の前提として、本番と同じく開始済みセットごとに在席の記録(`MatchSchedule.attendance()`)を付けて回す。記録が無い古いスケジュール(2026-12 の修正より前に開始したセット)の動きは既定では回していない。確かめたいときは `run()` の `new MatchSchedule(ROOM, withStarted, attendance)` を `new MatchSchedule(ROOM, withStarted)` にして回すと、修正前と同じ結果(約束4 / 開始済みセットを全部休んだ在席者がいる: 918 件)になる。
 
 ## 結果の読み方
 
@@ -53,8 +55,7 @@ JDK 21(`build.gradle.kts` の toolchain)。DB も Docker も要らない。通�
 
 ```
 [verifyMatching] 12648 構成を検査 (seeds=3)
-  既知: 約束4 / 開始済みセットを全部休んだ在席者がいる: 918 件
-  既知: 約束5 / 混ぜモード: 109 件
+  既知: 約束5 / 混ぜモード: 215 件
 ```
 
 - **BUILD SUCCESSFUL**: 既知の形以外では、範囲内のすべての構成で約束が守られた。
@@ -69,20 +70,9 @@ JDK 21(`build.gradle.kts` の toolchain)。DB も Docker も要らない。通�
 3. **約束そのものが構成上守れない**(上の固定ペアの例のように、どんな試合表でも破れる)なら検証の誤り。範囲を絞る条件を足し、理由をコメントとこのファイルの「範囲」に書く。
 4. **守れる試合表が他にある**なら本物の不具合。約束を弱めて通さない。ユーザーに反例を平たい言葉で報告し、直すかどうかを決めてもらう。直すまでの間は `KNOWN_SHAPES` に形を足してもよいが、「既知の不具合」にも書く。
 
-## 既知の不具合(2026-12-13 に見つけたもの。未修正)
+## 既知の不具合(未修正)
 
-### A. 開始済みセットを全部休んだ人が「途中参加者」扱いになる(約束4)
-
-`seededPlayCounts` は、開始済みの試合に一度も出ていない人を途中参加者とみなし、出場回数を「最大回数」に揃える。ところが**在席していて開始済みセットを全部休んだだけの人**も同じ扱いになる。その人は「もう出た人」と同じ順位になり、出場が1回少ないまま固定される。`replanFuture` も `addSets` も今の在席しか受け取らないので、本体からはこの2人を見分けられない。
-
-反例(6人1コート5セット、第1セット開始後に何も変えずに再編成、seed=0):
-1. 第1セットは 1・4 vs 2・3 で、5番と6番が休み。
-2. 運営が「再編成」を押す。6番は出場0回なのに、1回出た人と同じ扱いになる。
-3. 第2セットも6番は休み。第2セット終了時点で 1・2・4番は2回、6番は0回(差2)。
-
-918 件のすべてが「開始済みセットを全部休んだ在席者がいる」構成で起きる(早退・途中参加の有無を問わない。第1セット開始直後の再編成・セット追加でよく起きる)。
-
-### B. 混ぜモードの連続休み上限2が守られないことがある(約束5)
+### B. 混ぜモードの連続休み上限2が守られないことがある(約束5、215 件)
 
 混ぜモード(`pickUnitsMixing`)は、連続休みの上限を候補の比較に大きなペナルティとして入れているだけである。調べる候補は最大16通りの抽選なので、上限を守る選び方が他にあっても取りこぼす。
 
@@ -90,6 +80,16 @@ JDK 21(`build.gradle.kts` の toolchain)。DB も Docker も要らない。通�
 1. 7番は第1セットに出たあと、第2・第3セットで休む。
 2. 第4セットの時点で出場1回の人は 2,3,4,6,7,8,9,10 の8人いて、ここから4人を選べば公平性は崩れない。7番を入れることもできる。
 3. それでも 6・8・2・3 が選ばれ、7番は3セット続けて休みになる。
+
+件数は 109 件から 215 件に増えたが、修正で生じたものではない。修正前は同じ構成で約束4が先に破れていたため数えられていなかった。修正前のコードで約束4の判定を止めて数えると 273 件ある。
+
+## 直した不具合
+
+### A. 開始済みセットを全部休んだ人が「途中参加者」扱いになる(約束4。2026-12-14 修正)
+
+以前の `seededPlayCounts` は、開始済みの試合に一度も出ていない人を途中参加者とみなし、出場回数を最大回数に揃えていた。そのため、在席していて開始済みセットを全部休んだだけの人も、出場が1回少ないまま固定された。例: 6人1コートで第1セットを休んだ6番が、再編成後の第2セットも休みになり、差が2に開く。
+
+直し方: `StartSetUseCase` がセット開始時の在席者を `set_attendances`(`MatchSchedule.attendance()`)に残す。`MatchingDomainService` の `History` はそれを使って「在席していなかったセット」だけを補う。記録の無いセットは従来どおり「どこかで出場した人=在席」とみなすので、記録が全く無いスケジュールでは修正前とまったく同じ結果になる(この検証で 918 件 / 109 件の一致を確認済み)。違反は 918 件から 0 件になり、隠れていた通常モードの連続休み(65 件)も 0 件になった。
 
 ## 意図して仕様を変えるとき
 
@@ -109,6 +109,6 @@ JDK 21(`build.gradle.kts` の toolchain)。DB も Docker も要らない。通�
 
 ## 対応記録
 
-- 対応しているコード: `MatchingDomainService` の公開メソッド `generate` / `addSets` / `replanFuture`(固定ペアあり・なしの両方)と、その中の `seededPlayCounts` / `seededLastPlayedSet` / `seededConsecutivePlays` / `restGroupsOf` / `buildSets` / `buildUnits` / `fillUnits` / `pickUnitsDiverse` / `pickUnitsMixing` / `avoidRepeatedRest` / `diversifyRest`、および `Match` / `Pair` / `MatchSchedule`。
+- 対応しているコード: `MatchingDomainService` の公開メソッド `generate` / `addSets` / `replanFuture`(固定ペアあり・なしの両方)と、その中の `History` / `seededPlayCounts` / `seededLastPlayedSet` / `seededConsecutivePlays` / `restGroupsOf` / `buildSets` / `buildUnits` / `fillUnits` / `pickUnitsDiverse` / `pickUnitsMixing` / `avoidRepeatedRest` / `diversifyRest`、および `Match` / `Pair` / `MatchSchedule`(`attendance` を含む)。在席の記録の作り方は `StartSetUseCase`(在席者+そのセットの出場者)を写している。
 - 検証が上のコードを正しく写していると最後に確かめたコミット: **`74f1c56`**(2026-12-13)。
 - 上のファイルが `74f1c56` より後に変わっていたら(`git log 74f1c56..HEAD -- src/main/java/com/shuttlematch/domain/service/MatchingDomainService.java src/main/java/com/shuttlematch/domain/model/match`)、約束の表と範囲が今のコードの意図に合っているかを読み直す。そのうえでこのチェックを回し、合っていると確かめてから、このコミットを新しいものに進める。回しただけでは進めない。

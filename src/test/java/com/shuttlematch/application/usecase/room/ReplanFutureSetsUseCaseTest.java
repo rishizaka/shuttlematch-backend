@@ -181,7 +181,8 @@ class ReplanFutureSetsUseCaseTest {
 
         @Override
         public Optional<MatchSchedule> startSet(
-                RoomId roomId, int setNumber, OffsetDateTime startedAt) {
+                RoomId roomId, int setNumber, OffsetDateTime startedAt,
+                java.util.Set<com.shuttlematch.domain.model.room.ParticipantId> attendance) {
             return findByRoomId(roomId);
         }
 

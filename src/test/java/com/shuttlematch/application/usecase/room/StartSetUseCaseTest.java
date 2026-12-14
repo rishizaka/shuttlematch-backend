@@ -8,7 +8,9 @@ import com.shuttlematch.domain.model.match.Match;
 import com.shuttlematch.domain.model.match.MatchNumber;
 import com.shuttlematch.domain.model.match.MatchSchedule;
 import com.shuttlematch.domain.model.match.Pair;
+import com.shuttlematch.domain.model.room.Participant;
 import com.shuttlematch.domain.model.room.ParticipantId;
+import com.shuttlematch.domain.model.room.ParticipantStatus;
 import com.shuttlematch.domain.model.room.RoomId;
 import com.shuttlematch.domain.repository.MatchScheduleRepository;
 import java.time.Clock;
@@ -107,6 +109,35 @@ class StartSetUseCaseTest {
     }
 
     @Test
+    @DisplayName("セット開始で、その時点の在席者(早退者は除く。出場者は必ず含む)が記録される")
+    void recordsAttendanceAtStart() {
+        // 6人登録・1人は早退。第1セットは在席の4人が出場し、もう1人(在席)は休み。
+        List<Participant> people = new ArrayList<>();
+        for (int i = 1; i <= 5; i++) people.add(Participant.ofGuest("ゲスト" + i));
+        Participant left = Participant.reconstitute(
+                ParticipantId.newId(), null, "早退した人", ParticipantStatus.LEFT);
+        people.add(left);
+        roomRepo.save(com.shuttlematch.domain.model.room.Room.reconstitute(
+                roomId, "code1234", "練習会", OffsetDateTime.parse("2026-06-30T09:00:00Z"),
+                null, null, 1, com.shuttlematch.domain.model.room.RoomStatus.GENERATED,
+                com.shuttlematch.domain.model.user.UserId.of(java.util.UUID.randomUUID()),
+                people));
+        Match first = new Match(MatchNumber.of(1), 1, 1,
+                new Pair(people.get(0).id(), people.get(1).id()),
+                new Pair(people.get(2).id(), people.get(3).id()), null);
+        seed(List.of(first, match(2, null)));
+
+        MatchSchedule result = useCase.execute(roomId, 1);
+
+        assertThat(result.attendance()).containsOnlyKeys(1);
+        assertThat(result.attendance().get(1))
+                .containsExactlyInAnyOrder(
+                        people.get(0).id(), people.get(1).id(), people.get(2).id(),
+                        people.get(3).id(), people.get(4).id())
+                .doesNotContain(left.id());
+    }
+
+    @Test
     @DisplayName("スケジュールが無ければ ResourceNotFoundException")
     void noSchedule() {
         assertThatThrownBy(() -> useCase.execute(roomId, 1))
@@ -198,7 +229,8 @@ class StartSetUseCaseTest {
         }
 
         @Override
-        public Optional<MatchSchedule> startSet(RoomId id, int setNumber, OffsetDateTime startedAt) {
+        public Optional<MatchSchedule> startSet(RoomId id, int setNumber, OffsetDateTime startedAt,
+                java.util.Set<com.shuttlematch.domain.model.room.ParticipantId> attendance) {
             if (schedule == null) {
                 return Optional.empty();
             }
@@ -215,7 +247,9 @@ class StartSetUseCaseTest {
             if (!matched) {
                 return Optional.empty();
             }
-            schedule = new MatchSchedule(id, updated);
+            schedule = startedAt != null
+                    ? new MatchSchedule(id, updated, schedule.attendance()).withAttendance(setNumber, attendance)
+                    : new MatchSchedule(id, updated, schedule.attendance()).withoutAttendance(setNumber);
             return Optional.of(schedule);
         }
     }

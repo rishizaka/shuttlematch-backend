@@ -9,8 +9,12 @@ import com.shuttlematch.domain.model.room.RoomId;
 import com.shuttlematch.domain.repository.MatchScheduleRepository;
 
 import java.time.OffsetDateTime;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Repository;
 
@@ -43,7 +47,8 @@ public class MatchScheduleRepositoryAdapter implements MatchScheduleRepository {
     }
 
     @Override
-    public Optional<MatchSchedule> startSet(RoomId roomId, int setNumber, OffsetDateTime startedAt) {
+    public Optional<MatchSchedule> startSet(
+            RoomId roomId, int setNumber, OffsetDateTime startedAt, Set<ParticipantId> attendance) {
         return jpaRepository.findByRoomId(roomId.value())
                 .flatMap(schedule -> {
                     List<MatchEntity> targets = schedule.getMatches().stream()
@@ -54,6 +59,12 @@ public class MatchScheduleRepositoryAdapter implements MatchScheduleRepository {
                     }
                     // セット内の全コートの試合に同じ開始時刻を記録する
                     targets.forEach(m -> m.setStartedAt(startedAt));
+                    // 在席の記録はそのセットの分を差し替える(取り消しなら消すだけ)
+                    schedule.getAttendances().removeIf(at -> at.getSetNumber() == setNumber);
+                    if (startedAt != null) {
+                        attendance.forEach(p -> schedule.getAttendances()
+                                .add(new SetAttendanceEmbeddable(setNumber, p.value())));
+                    }
                     // JPA のダーティチェックで started_at が更新される
                     return Optional.of(toDomain(jpaRepository.save(schedule)));
                 });
@@ -66,6 +77,8 @@ public class MatchScheduleRepositoryAdapter implements MatchScheduleRepository {
         for (Match match : schedule.matches()) {
             entity.addMatch(toEntity(match));
         }
+        schedule.attendance().forEach((set, present) -> present.forEach(
+                p -> entity.getAttendances().add(new SetAttendanceEmbeddable(set, p.value()))));
         return entity;
     }
 
@@ -87,7 +100,12 @@ public class MatchScheduleRepositoryAdapter implements MatchScheduleRepository {
         List<Match> matches = entity.getMatches().stream()
                 .map(this::toDomain)
                 .toList();
-        return new MatchSchedule(RoomId.of(entity.getRoomId()), matches);
+        Map<Integer, Set<ParticipantId>> attendance = new HashMap<>();
+        for (SetAttendanceEmbeddable at : entity.getAttendances()) {
+            attendance.computeIfAbsent(at.getSetNumber(), k -> new HashSet<>())
+                    .add(ParticipantId.of(at.getParticipantId()));
+        }
+        return new MatchSchedule(RoomId.of(entity.getRoomId()), matches, attendance);
     }
 
     private Match toDomain(MatchEntity entity) {

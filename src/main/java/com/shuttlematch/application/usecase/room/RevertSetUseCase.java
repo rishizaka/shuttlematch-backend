@@ -6,6 +6,7 @@ import com.shuttlematch.domain.model.room.Room;
 import com.shuttlematch.domain.model.room.RoomId;
 import com.shuttlematch.domain.repository.MatchScheduleRepository;
 import com.shuttlematch.domain.repository.RoomRepository;
+import java.util.Set;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -51,7 +52,7 @@ public class RevertSetUseCase {
 
         // startedAt を null にして開始前へ戻す。
         return matchScheduleRepository
-                .startSet(roomId, setNumber, null)
+                .startSet(roomId, setNumber, null, Set.of())
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "セットが見つかりません: room=" + roomId.value() + ", set=" + setNumber));
     }
