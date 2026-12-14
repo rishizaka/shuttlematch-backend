@@ -133,7 +133,7 @@ class MatchSchedulePersistenceIT {
         em.clear();
 
         java.time.OffsetDateTime now = java.time.OffsetDateTime.now();
-        matchScheduleRepository.startSet(roomId, 2, now);
+        matchScheduleRepository.startSet(roomId, 2, now, java.util.Set.copyOf(participants));
         em.flush();
         em.clear();
 
@@ -145,6 +145,49 @@ class MatchSchedulePersistenceIT {
         // 第1セットは未開始のまま
         assertThat(restored.matches().stream().filter(m -> m.setNumber() == 1))
                 .noneMatch(m -> m.isStarted());
+    }
+
+    @Test
+    @DisplayName("セット開始時の在席者が保存され、開始の取り消しで消え、再編成(削除→保存)でも引き継がれる")
+    void attendanceIsStoredClearedAndCarriedOverReplan() {
+        RoomId roomId = RoomId.newId();
+        List<ParticipantId> participants = seedSessionWithParticipants(roomId, 6);
+        em.flush();
+        matchScheduleRepository.save(
+                new MatchingDomainService(new Random(4L)).generate(roomId, participants, 1, 5));
+        em.flush();
+        em.clear();
+
+        // 第1セットは6人全員が在席、第2セットは最後の1人が早退していた
+        java.time.OffsetDateTime now = java.time.OffsetDateTime.now();
+        java.util.Set<ParticipantId> all = java.util.Set.copyOf(participants);
+        java.util.Set<ParticipantId> fiveOnly = java.util.Set.copyOf(participants.subList(0, 5));
+        matchScheduleRepository.startSet(roomId, 1, now, all);
+        matchScheduleRepository.startSet(roomId, 2, now, fiveOnly);
+        em.flush();
+        em.clear();
+
+        MatchSchedule started = matchScheduleRepository.findByRoomId(roomId).orElseThrow();
+        assertThat(started.attendance()).containsOnlyKeys(1, 2);
+        assertThat(started.attendance().get(1)).isEqualTo(all);
+        assertThat(started.attendance().get(2)).isEqualTo(fiveOnly);
+
+        // 第2セットの開始を取り消すと、その在席の記録も消える
+        matchScheduleRepository.startSet(roomId, 2, null, java.util.Set.of());
+        em.flush();
+        em.clear();
+        MatchSchedule reverted = matchScheduleRepository.findByRoomId(roomId).orElseThrow();
+        assertThat(reverted.attendance()).containsOnlyKeys(1);
+
+        // 再編成は「削除→保存」なので、作り直したスケジュールにも第1セットの記録が残る
+        MatchSchedule replanned = new MatchingDomainService(new Random(5L))
+                .replanFuture(reverted, participants, 1);
+        matchScheduleRepository.deleteByRoomId(roomId);
+        matchScheduleRepository.save(replanned);
+        em.flush();
+        em.clear();
+        assertThat(matchScheduleRepository.findByRoomId(roomId).orElseThrow().attendance())
+                .isEqualTo(java.util.Map.of(1, all));
     }
 
     @Test

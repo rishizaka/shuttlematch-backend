@@ -55,7 +55,6 @@ class MatchingFairnessVerificationTest {
      * 形の説明と見つけた経緯は .claude/skills/verify-matching-fairness/SKILL.md の「既知の不具合」。
      */
     static final Set<String> KNOWN_SHAPES = Set.of(
-            "約束4 / 開始済みセットを全部休んだ在席者がいる",
             "約束5 / 混ぜモード");
 
     record Violation(String shape, String message) {}
@@ -198,7 +197,11 @@ class MatchingFairnessVerificationTest {
         List<Match> withStarted = generated.matches().stream()
                 .map(m -> m.setNumber() <= startedSets ? m.withStartedAt(STARTED) : m)
                 .toList();
-        MatchSchedule existing = new MatchSchedule(ROOM, withStarted);
+        // 本番と同じく、開始したセットごとに「開始した時点の在席者」を記録しておく
+        // (StartSetUseCase が room.activeParticipantIds() を残す)。開始済みの間は全員在席だった。
+        Map<Integer, Set<ParticipantId>> attendance = new HashMap<>();
+        for (int set = 1; set <= startedSets; set++) attendance.put(set, Set.copyOf(original));
+        MatchSchedule existing = new MatchSchedule(ROOM, withStarted, attendance);
         List<Match> committed = withStarted.stream().filter(m -> m.setNumber() <= startedSets).toList();
 
         if (s.op() == Op.ADD_SETS) {
@@ -223,10 +226,10 @@ class MatchingFairnessVerificationTest {
         boolean zeroRester = !committed.isEmpty() && pool.stream().anyMatch(
                 p -> oldPool.contains(p) && committed.stream().noneMatch(m -> m.hasParticipant(p)));
         String situation;
-        if (zeroRester) {
-            situation = "開始済みセットを全部休んだ在席者がいる";
-        } else if (message.contains("混ぜモード")) {
+        if (message.contains("混ぜモード")) {
             situation = "混ぜモード";
+        } else if (zeroRester) {
+            situation = "開始済みセットを全部休んだ在席者がいる";
         } else {
             situation = "その他";
         }

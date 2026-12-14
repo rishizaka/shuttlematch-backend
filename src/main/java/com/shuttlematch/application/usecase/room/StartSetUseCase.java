@@ -2,7 +2,9 @@ package com.shuttlematch.application.usecase.room;
 
 import com.shuttlematch.application.ResourceNotFoundException;
 import com.shuttlematch.application.notification.RoomNotificationEvents;
+import com.shuttlematch.domain.model.match.Match;
 import com.shuttlematch.domain.model.match.MatchSchedule;
+import com.shuttlematch.domain.model.room.ParticipantId;
 import com.shuttlematch.domain.model.room.Room;
 import com.shuttlematch.domain.model.room.RoomId;
 import com.shuttlematch.domain.repository.MatchScheduleRepository;
@@ -10,6 +12,8 @@ import com.shuttlematch.domain.repository.RoomRepository;
 
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.util.HashSet;
+import java.util.Set;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -58,8 +62,20 @@ public class StartSetUseCase {
                     "セットは順番に開始してください。次に開始できるのは第 " + next + " セットです");
         }
 
+        // 開始した時点の在席者を残す。再編成・セット追加で「このセットを休んだ在席者」と
+        // 「このセットの後に来た途中参加者」を見分けるのに使う。出場者は必ず在席扱いにする。
+        Set<ParticipantId> attendance = new HashSet<>(room.activeParticipantIds());
+        for (Match m : schedule.matches()) {
+            if (m.setNumber() == setNumber) {
+                attendance.add(m.pairA().player1());
+                attendance.add(m.pairA().player2());
+                attendance.add(m.pairB().player1());
+                attendance.add(m.pairB().player2());
+            }
+        }
+
         MatchSchedule started = matchScheduleRepository
-                .startSet(roomId, setNumber, OffsetDateTime.now(clock))
+                .startSet(roomId, setNumber, OffsetDateTime.now(clock), attendance)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "セットが見つかりません: room=" + roomId.value() + ", set=" + setNumber));
 

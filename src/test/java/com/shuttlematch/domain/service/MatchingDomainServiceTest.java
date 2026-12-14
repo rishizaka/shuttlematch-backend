@@ -531,6 +531,49 @@ class MatchingDomainServiceTest {
 
     // --- replanFuture(途中参加・早退) ---
 
+    @Test
+    @DisplayName("開始済みセットを全部休んだ在席者は、再編成・セット追加で途中参加扱いにせず実際の回数で数える")
+    void restedAttendeeIsNotTreatedAsLateJoiner() {
+        // 6人1コート: 第1セットで2人が休む。在席の記録があれば、再編成後の第2セットで
+        // その2人が必ず出場し、出場回数の差は最大1のまま進む(以前は2人とも「途中参加者」扱いで
+        // 1回出た人と同じ回数に数えられ、第2セットも休みになって差が2に開くことがあった)。
+        List<ParticipantId> pool = participants(6);
+        for (long seed = 0; seed < 50; seed++) {
+            MatchingDomainService service = serviceWithSeed(seed);
+            MatchSchedule generated = service.generate(roomId, pool, 1, 5);
+            List<Match> withStarted = generated.matches().stream()
+                    .map(m -> m.setNumber() == 1 ? m.withStartedAt(java.time.OffsetDateTime.now()) : m)
+                    .toList();
+            MatchSchedule started = new MatchSchedule(roomId, withStarted)
+                    .withAttendance(1, Set.copyOf(pool));
+            Set<ParticipantId> restedFirst = new HashSet<>(pool);
+            started.matches().stream().filter(m -> m.setNumber() == 1)
+                    .forEach(m -> restedFirst.removeAll(participantsOf(m)));
+
+            for (MatchSchedule result : List.of(
+                    service.replanFuture(started, pool, 1),
+                    service.addSets(new MatchSchedule(roomId, started.matches().stream()
+                            .filter(m -> m.setNumber() == 1).toList(), started.attendance()), pool, 1, 4))) {
+                Set<ParticipantId> playingSecond = new HashSet<>();
+                result.matches().stream().filter(m -> m.setNumber() == 2)
+                        .forEach(m -> playingSecond.addAll(participantsOf(m)));
+                assertTrue(playingSecond.containsAll(restedFirst),
+                        "seed=" + seed + ": 第1セットを休んだ人が第2セットも休みになった");
+                Map<ParticipantId, Integer> count = new HashMap<>();
+                pool.forEach(p -> count.put(p, 0));
+                for (int set = 1; set <= result.setCount(); set++) {
+                    final int s = set;
+                    result.matches().stream().filter(m -> m.setNumber() == s)
+                            .forEach(m -> participantsOf(m).forEach(p -> count.merge(p, 1, Integer::sum)));
+                    int spread = count.values().stream().mapToInt(Integer::intValue).max().orElse(0)
+                            - count.values().stream().mapToInt(Integer::intValue).min().orElse(0);
+                    assertTrue(spread <= 1, "seed=" + seed + ": 第" + s + "セット終了時点で出場回数の差が " + spread);
+                }
+                assertEquals(started.attendance(), result.attendance(), "開始済みセットの在席の記録を引き継ぐ");
+            }
+        }
+    }
+
     /** 指定セット番号までを開始済みにしたスケジュールを返す。 */
     private MatchSchedule withStartedSetsUpTo(MatchSchedule schedule, int upTo) {
         java.time.OffsetDateTime t = java.time.OffsetDateTime.parse("2026-06-30T09:00:00Z");

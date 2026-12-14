@@ -167,7 +167,8 @@ class RevertSetUseCaseTest {
         }
 
         @Override
-        public Optional<MatchSchedule> startSet(RoomId id, int setNumber, OffsetDateTime startedAt) {
+        public Optional<MatchSchedule> startSet(RoomId id, int setNumber, OffsetDateTime startedAt,
+                java.util.Set<com.shuttlematch.domain.model.room.ParticipantId> attendance) {
             if (schedule == null) {
                 return Optional.empty();
             }
@@ -175,7 +176,9 @@ class RevertSetUseCaseTest {
             for (Match m : schedule.matches()) {
                 updated.add(m.setNumber() == setNumber ? m.withStartedAt(startedAt) : m);
             }
-            schedule = new MatchSchedule(id, updated);
+            schedule = startedAt != null
+                    ? new MatchSchedule(id, updated, schedule.attendance()).withAttendance(setNumber, attendance)
+                    : new MatchSchedule(id, updated, schedule.attendance()).withoutAttendance(setNumber);
             return Optional.of(schedule);
         }
     }
