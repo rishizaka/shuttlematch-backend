@@ -117,5 +117,5 @@ JDK 21(`build.gradle.kts` の toolchain)。DB も Docker も要らない。通�
 ## 対応記録
 
 - 対応しているコード: `MatchingDomainService` の公開メソッド `generate` / `addSets` / `replanFuture`(固定ペアあり・なしの両方)と、その中の `History` / `seededPlayCounts` / `seededLastPlayedSet` / `seededConsecutivePlays` / `restGroupsOf` / `buildSets` / `buildUnits` / `fillUnits` / `pickUnitsDiverse` / `pickUnitsMixing` / `restCapPriority` / `avoidRepeatedRest` / `diversifyRest`、および `Match` / `Pair` / `MatchSchedule`(`attendance` を含む)。在席の記録の作り方は `StartSetUseCase`(在席者+そのセットの出場者)を写している。
-- 検証が上のコードを正しく写していると最後に確かめたコミット: **`f1330c9`**(2026-12-14)。
-- 上のファイルが `f1330c9` より後に変わっていたら(`git log f1330c9..HEAD -- src/main/java/com/shuttlematch/domain/service/MatchingDomainService.java src/main/java/com/shuttlematch/domain/model/match src/main/java/com/shuttlematch/application/usecase/room/StartSetUseCase.java`)、約束の表と範囲が今のコードの意図に合っているかを読み直す。そのうえでこのチェックを回し、合っていると確かめてから、このコミットを新しいものに進める。回しただけでは進めない。
+- 検証が上のコードを正しく写していると最後に確かめたコミット: **`1195a52`**(2026-12-14)。
+- 上のファイルが `1195a52` より後に変わっていたら(`git log 1195a52..HEAD -- src/main/java/com/shuttlematch/domain/service/MatchingDomainService.java src/main/java/com/shuttlematch/domain/model/match src/main/java/com/shuttlematch/application/usecase/room/StartSetUseCase.java`)、約束の表と範囲が今のコードの意図に合っているかを読み直す。そのうえでこのチェックを回し、合っていると確かめてから、このコミットを新しいものに進める。回しただけでは進めない。
