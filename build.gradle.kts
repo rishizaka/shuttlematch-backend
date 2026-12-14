@@ -49,6 +49,27 @@ tasks.withType<Test> {
 	useJUnitPlatform()
 }
 
+// 試合表生成の有界網羅検証(.claude/skills/verify-matching-fairness/SKILL.md)。
+// 数千構成を回すので通常の test からは外し、`./gradlew verifyMatching` で走らせる。
+tasks.named<Test>("test") {
+	useJUnitPlatform { excludeTags("verification") }
+}
+
+tasks.register<Test>("verifyMatching") {
+	description = "MatchingDomainService の約束を小さな構成すべてで確かめる"
+	group = "verification"
+	testClassesDirs = sourceSets["test"].output.classesDirs
+	classpath = sourceSets["test"].runtimeClasspath
+	useJUnitPlatform { includeTags("verification") }
+	systemProperty("verify.seeds", providers.gradleProperty("verify.seeds").getOrElse("3"))
+	systemProperty("verify.showKnown", providers.gradleProperty("verify.showKnown").getOrElse("false"))
+	outputs.upToDateWhen { false }
+	testLogging {
+		showStandardStreams = true
+		exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+	}
+}
+
 // `./gradlew generateOpenApiDocs` でアプリを一時起動し OpenAPI 定義を出力する。
 // 生成先: build/openapi.yaml (VSCode の OpenAPI 拡張で開く想定)
 // 実行時は PostgreSQL が起動している必要がある。
