@@ -529,6 +529,31 @@ class MatchingDomainServiceTest {
         assertThrows(IllegalArgumentException.class, () -> service.addSets(base, all.subList(0, 3), 2, 1));
     }
 
+    @Test
+    @DisplayName("混ぜモード(人数が出場人数の2.5倍以下)では、3セット続けて休む人を出さない")
+    void mixingModeKeepsRestCapWhenItDoesNotHurtMixing() {
+        // 以前は連続休みの上限をペナルティとしてだけ扱い、抽選した候補にその人を入れたものが無いと
+        // 取りこぼしていた(10人1コート5セット・seed=2 で7番が第2〜4セットを続けて休んだ)。
+        int[][] configs = {{8, 1}, {9, 1}, {10, 1}, {16, 2}, {18, 2}, {20, 2}};
+        for (int[] cfg : configs) {
+            List<ParticipantId> pool = participants(cfg[0]);
+            for (long seed = 0; seed < 30; seed++) {
+                MatchSchedule sch = serviceWithSeed(seed).generate(roomId, pool, cfg[1], 12);
+                for (ParticipantId p : pool) {
+                    int streak = 0;
+                    for (int set = 1; set <= sch.setCount(); set++) {
+                        final int s = set;
+                        boolean played = sch.matches().stream()
+                                .anyMatch(m -> m.setNumber() == s && m.hasParticipant(p));
+                        streak = played ? 0 : streak + 1;
+                        assertTrue(streak <= 2, cfg[0] + "人" + cfg[1] + "コート seed=" + seed
+                                + ": 第" + s + "セットまで " + streak + " セット続けて休み");
+                    }
+                }
+            }
+        }
+    }
+
     // --- replanFuture(途中参加・早退) ---
 
     @Test

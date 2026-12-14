@@ -54,8 +54,7 @@ class MatchingFairnessVerificationTest {
      * 現行コードで破れることが分かっている形。本体を直したら、ここから外す(件数 0 と報告される)。
      * 形の説明と見つけた経緯は .claude/skills/verify-matching-fairness/SKILL.md の「既知の不具合」。
      */
-    static final Set<String> KNOWN_SHAPES = Set.of(
-            "約束5 / 混ぜモード");
+    static final Set<String> KNOWN_SHAPES = Set.of();
 
     record Violation(String shape, String message) {}
 
@@ -334,11 +333,12 @@ class MatchingFairnessVerificationTest {
         // 休み ≧ 出場(混ぜモード)では連続休みは MIXING_MAX_CONSECUTIVE_REST セットまで。
         // 開始済みセットとの境目もまたいで数える(途中参加者は参加前を休みと数えない)。
         // 約束4と同じく固定ペアが在席する構成は外す(5人1コート+固定ペア2組だと5番は出る余地が無い)。
-        // 混ぜモードの上限は 人数 ≦ 3×出場人数 のときだけ確かめる。それより多いと平均の休み間隔が
-        // 2セットを超え、出場回数の公平性と両立できない(13人1コートなら3.25セットに1回しか出られない)。
+        // 混ぜモードの上限は 人数 ≦ 2.5×出場人数(8〜10人1コート・16〜20人2コート)のときだけ確かめる。
+        // 本体はそこでだけ上限を厳密に守る(それより多いと守るほど顔ぶれが固まるので、ペナルティだけにしている。
+        // 3倍を超えると平均の休み間隔が2セットを超え、そもそも公平性と両立できない)。
         int required = 4 * expectedCourts;
         boolean mixing = pool.size() >= 2 * required;
-        if (activePairs.isEmpty() && pool.size() > required && !(mixing && pool.size() > 3 * required)) {
+        if (activePairs.isEmpty() && pool.size() > required && !(mixing && 2 * pool.size() > 5 * required)) {
             int maxRest = mixing ? MIXING_MAX_CONSECUTIVE_REST : 1;
             Map<ParticipantId, Integer> restStreak = new HashMap<>();
             for (ParticipantId p : pool) {

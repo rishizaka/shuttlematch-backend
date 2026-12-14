@@ -673,6 +673,12 @@ public class MatchingDomainService {
     private static final int CANDIDATE_ARRANGEMENT_STARTS = 6;
     /** 連続で休んでよい最大セット数(混ぜモード時)。2 = 「1回まで連続休みを許容」。 */
     private static final int MAX_CONSECUTIVE_REST = 2;
+    /**
+     * 混ぜモードで連続休みの上限を厳密に守る人数の上限(出場人数の何倍まで、を2倍した値。5 = 2.5倍)。
+     * 8〜10人1コート・16〜20人2コートが対象。これより多いと厳密に守るほど顔ぶれが固まるので、
+     * 上限はペナルティとしてだけ扱う({@link #restCapPriority})。
+     */
+    private static final int STRICT_REST_CAP_RATIO_X2 = 5;
     /** 連続休みが上限を超える選抜を実質禁止するための大きなペナルティ(共起コストより常に重い)。 */
     private static final long REST_CAP_PENALTY = 1L << 50;
 
@@ -707,9 +713,15 @@ public class MatchingDomainService {
             List<List<ParticipantId>> units, Map<ParticipantId, Integer> playCount,
             Map<ParticipantId, Integer> consecutiveRests, int required, int courtCount,
             Map<ParticipantId, Map<ParticipantId, Integer>> coCount) {
-        // 出場回数のみを厳守(公平性)。連続出場/休みは順位に入れず、共起最小化に自由を与える。
+        // 出場回数を厳守(公平性)。同じ出場回数の中では、連続休みの上限を守るのに要る人だけを前に置く。
+        // 上限をペナルティだけで扱うと、抽選した候補(最大 MAX_SELECTION_CANDIDATES 通り)に
+        // その人を入れたものが1つも無いときに取りこぼし、3セット続けて休む人が出ていた。
+        // 一方「長く休んだ人ほど前」と全員を並べると出場グループが固定され混ざらなくなる
+        // (8人1コートが4人ずつの交代だけになる)ので、前に置くのは必要な分だけにする。
+        Set<List<ParticipantId>> mustPlay = restCapPriority(units, consecutiveRests, required);
         Comparator<List<ParticipantId>> order =
-                Comparator.comparingInt(u -> playCount.get(u.get(0)));
+                Comparator.<List<ParticipantId>>comparingInt(u -> playCount.get(u.get(0)))
+                        .thenComparingInt(u -> mustPlay.contains(u) ? 0 : 1);
         Set<ParticipantId> all = new HashSet<>();
         for (List<ParticipantId> u : units) all.addAll(u);
 
@@ -738,6 +750,49 @@ public class MatchingDomainService {
             }
         }
         return best;
+    }
+
+    /**
+     * 混ぜモードで、連続休みの上限({@link #MAX_CONSECUTIVE_REST})を守るために今セット優先して出すユニット。
+     * 人数が出場人数の2.5倍以下のときだけ使う(それより多いときは空。理由は本文のコメント)。
+     * <ul>
+     *   <li>既に上限まで休んだユニットは全部(今セット休むと上限を超える)。</li>
+     *   <li>上限の1つ手前のユニットは、全員が今セット休むと次セットで全員を出さなければならない。
+     *       次セットの枠({@code required} 人)に収まらない人数分だけを、ランダムに選んで今セットに回す
+     *       (全員を前に置くと出場グループが固定されるので、必要な分だけにする)。</li>
+     * </ul>
+     */
+    private Set<List<ParticipantId>> restCapPriority(
+            List<List<ParticipantId>> units, Map<ParticipantId, Integer> consecutiveRests, int required) {
+        Set<List<ParticipantId>> priority = new HashSet<>();
+        int people = units.stream().mapToInt(List::size).sum();
+        if (2 * people > STRICT_REST_CAP_RATIO_X2 * required) {
+            // 出場人数の2.5倍を超えると、上限を厳密に守るほど顔ぶれが固まる。3倍ちょうど(12人1コート)
+            // では全員が「1回出て2回休む」の固定交代になり全く混ざらず、その手前(11人1コート・
+            // 23人2コート)でも一度も同じコートにならない組が大きく増える。ここは従来どおり上限を
+            // ペナルティとしてだけ扱い、混ざり具合を優先する(3セット続けて休む人が出ることがある)。
+            return priority;
+        }
+        List<List<ParticipantId>> nearCap = new ArrayList<>();
+        for (List<ParticipantId> u : units) {
+            int rests = consecutiveRests.getOrDefault(u.get(0), 0);
+            if (rests >= MAX_CONSECUTIVE_REST) {
+                priority.add(u);
+            } else if (rests == MAX_CONSECUTIVE_REST - 1) {
+                nearCap.add(u);
+            }
+        }
+        int nearCapPeople = nearCap.stream().mapToInt(List::size).sum();
+        int overflow = nearCapPeople - required;
+        if (overflow > 0) {
+            fisherYatesShuffle(nearCap);
+            for (List<ParticipantId> u : nearCap) {
+                if (overflow <= 0) break;
+                priority.add(u);
+                overflow -= u.size();
+            }
+        }
+        return priority;
     }
 
     /**
